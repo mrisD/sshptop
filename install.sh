@@ -11,13 +11,14 @@
 #    3. 生成 ~/natapp/run-tunnel.sh（启动/重启）和 ~/natapp/status.sh（看地址）
 #    4. 后台拉起隧道，轮询状态行确认 online（远程端口残留会被自动重试）
 #    5. 校验隧道 local= 是不是 127.0.0.1:<ssh端口>，不是就直接报错并告诉你怎么改
-#    6. 写 crontab @reboot 开机自启（不需要 sudo）
-#    7. 打印公网地址 + 客户端侧该用的 ssh 命令
+#    6. 打印公网地址 + 客户端侧该用的 ssh 命令
+#       （开机自启默认**不装**；需要常驻再加 --autostart 写 crontab @reboot）
 #
 #  选项
 #    --token <16位>     TCP 隧道的 authtoken（必填，也可用环境变量 NATAPP_TOKEN）
 #    --ssh-port <n>     sshd 端口，默认 22
-#    --no-autostart     不写 crontab
+#    --autostart        写 crontab @reboot 开机自启（默认不写；之前装过会被清掉）
+#    --no-autostart     显式不写自启（= 默认行为，保留了兼容旧命令）
 #    --harden           顺便关掉密码登录（需要 sudo 密码）
 #    --json             只输出一行 JSON 结果（人类日志走 stderr）
 #    --status           只打印当前隧道状态
@@ -38,7 +39,7 @@ STATE="$DIR/install.env"
 
 TOKEN="${NATAPP_TOKEN:-}"
 SSH_PORT=22
-AUTOSTART=1
+AUTOSTART=0
 HARDEN=0
 MODE=install
 JSON=0
@@ -69,6 +70,7 @@ while [ $# -gt 0 ]; do
     --token=*)      TOKEN="${1#*=}"; shift ;;
     --ssh-port)     SSH_PORT="${2:-}"; shift 2 ;;
     --ssh-port=*)   SSH_PORT="${1#*=}"; shift ;;
+    --autostart)    AUTOSTART=1; shift ;;
     --no-autostart) AUTOSTART=0; shift ;;
     --harden)       HARDEN=1; shift ;;
     --json)         JSON=1; shift ;;
@@ -312,7 +314,7 @@ case "$LOCAL" in
     exit 1 ;;
 esac
 
-# ---- 7. 开机自启 ----
+# ---- 7. 开机自启（默认关，--autostart 才开）----
 if [ "$AUTOSTART" = 1 ]; then
   if command -v crontab >/dev/null 2>&1; then
     if ( crontab -l 2>/dev/null | grep -vF "$LAUNCHER" ; echo "@reboot $LAUNCHER" ) | crontab - 2>/dev/null; then
@@ -324,7 +326,17 @@ if [ "$AUTOSTART" = 1 ]; then
     warn "没有 crontab，跳过自启；可用 systemd 管理 $LAUNCHER"
   fi
 else
-  info "按 --no-autostart 跳过开机自启"
+  # 默认不自启；之前装过的话顺手清掉，保证"关掉"是真的关掉
+  if command -v crontab >/dev/null 2>&1; then
+    ( crontab -l 2>/dev/null | grep -vF "$LAUNCHER" ) | crontab - 2>/dev/null || true
+    if crontab -l 2>/dev/null | grep -qF "$LAUNCHER"; then
+      warn "清理 crontab 失败，手动删掉含 $LAUNCHER 的那行"
+    else
+      ok "未开启开机自启（默认；crontab 里没有 $LAUNCHER）"
+    fi
+  else
+    info "未开启开机自启（默认行为；要开加 --autostart）"
+  fi
 fi
 
 # ---- 8. 可选加固 ----

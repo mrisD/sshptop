@@ -3,7 +3,7 @@
 用 **natapp 内网穿透** 把一台内网 Linux 机器（下称"目标机"）的 SSH 暴露到公网，
 让 Windows 侧一条命令登录：`ssh nj`。
 
-- 目标机侧一键安装：`install.sh`（装客户端、配开机自启、校验端口映射）
+- 目标机侧一键安装：`install.sh`（装客户端、校验端口映射；开机自启默认不装，要常驻再加 `--autostart`）
 - Windows 侧一键部署 + 配 ssh 别名 + 验证登录：`install.ps1`
 - 登录/传文件快捷方式：`nj.cmd`、`nj-put.cmd`、`nj-get.cmd`
 
@@ -140,10 +140,10 @@ nj-get.cmd /home/user/results                # 整个目录拉到当前目录
 | 3 | 生成 `~/natapp/run-tunnel.sh`（pidfile、等端口释放、日志滚动）和 `status.sh` |
 | 4 | 后台拉起隧道，轮询状态行等 `status=online`（`tcp_port_in_use` / `already_registered` 自动重试，最多 4 次） |
 | 5 | **硬校验 `local=127.0.0.1:<ssh端口>`**，不是就直接失败并告诉你去控制台改「本地端口」 |
-| 6 | 写 `crontab @reboot` 开机自启（**不需要 sudo**，幂等不重复） |
+| 6 | **默认不装开机自启**；加 `--autostart` 才写 `crontab @reboot`（不需要 sudo，幂等；不加则顺手清掉旧的那行） |
 | 7 | 打印公网地址 + ssh 命令，存 `~/natapp/client-info.txt`、状态存 `~/natapp/install.env` |
 
-可选参数：`--ssh-port N`、`--no-autostart`、`--harden`（关密码登录，需 sudo 免密）、
+可选参数：`--ssh-port N`、`--autostart`（写开机自启，默认不写）、`--harden`（关密码登录，需 sudo 免密）、
 `--json`、`--status`、`--restart`、`--uninstall`。
 
 ## install.ps1（Windows 侧）做了什么
