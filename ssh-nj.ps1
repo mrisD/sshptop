@@ -31,6 +31,7 @@ param(
     [string]$User,
     [string]$Alias = 'nj',
     [string]$IdentityFile,
+    [switch]$ResetHostKey,
     [switch]$NoConnect
 )
 
@@ -75,8 +76,28 @@ if (-not $hostName) {
     throw "只给了端口 $port，但配置里没有上一次的 HostName。请给完整地址：域名:端口"
 }
 if (-not $User) { $User = $old['User'] }
-if (-not $User) { throw "第一次运行请用 -User 指定远端用户名，例如 -User pi / -User dky" }
+if (-not $User) { throw "第一次运行请用 -User 指定远端用户名，例如 -User user" }
 if (-not $IdentityFile) { $IdentityFile = $old['IdentityFile'] }
+
+# ---- 换机器后复用同一地址时，旧主机指纹会让 ssh 拒绝连接（accept-new 不覆盖已存在的 key）----
+if ($ResetHostKey) {
+    if (Test-Path $khFile) {
+        $targets = @()
+        if ($port -ne 22) { $targets += "[$hostName]:$port" }
+        $targets += $hostName
+        foreach ($t in $targets) {
+            # ssh-keygen 找不到条目时会往 stderr 写东西，PS 5.1 下会变成终止错误，这里临时降级
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try { & ssh-keygen -R "$t" -f $khFile *>&1 | Out-Null } catch { }
+            $ErrorActionPreference = $prev
+        }
+        Write-Host "[i] 已清掉旧主机指纹: $hostName`:$port（下次连接会重新接受）" -ForegroundColor Yellow
+    }
+    else {
+        Write-Host "[i] 还没有 $khFile，不用清" -ForegroundColor DarkGray
+    }
+}
 
 # ---- 拼新块 ----
 $khUnix = $khFile -replace '\\', '/'

@@ -58,6 +58,35 @@ bash install.sh --uninstall               # 停隧道 + 去自启
 bash install.sh --token <token> --json    # 给其它脚本解析
 ```
 
+## 换了一台目标机怎么办
+
+Windows 侧只有一件事：把 `Host nj` 指到新机器的隧道地址 / 用户 / 私钥。
+
+```powershell
+# 情况 A：新机器已经装好，隧道地址已知
+.\install.cmd -Addr <隧道域名:端口> -User <新用户> -IdentityFile C:\Users\you\.ssh\<新私钥> -ResetHostKey
+
+# 情况 B：新机器能从本机直接 ssh 到 —— 一条命令连部署带本机配置
+.\install.cmd -Target <新IP> -SshUser <新用户> -Token <新隧道token> -IdentityFile <新私钥> -ResetHostKey
+
+ssh nj      # 验证（脚本里也会自动验证一次）
+```
+
+三个容易忘的点：
+
+1. **旧机器上把客户端停掉**：`bash install.sh --uninstall`。同一条 token 跑两个客户端会报 `already_registered`。
+2. **新机器沿用同一个公网地址时**（比如固定地址隧道换了后端机器），主机密钥会变，ssh 会拒绝连接
+   （`REMOTE HOST IDENTIFICATION HAS CHANGED`）。加 `-ResetHostKey` 即可，等价于手动
+   `ssh-keygen -R "[host]:port" -f C:\Users\you\.ssh\known_hosts_nj`。
+   `StrictHostKeyChecking accept-new` 只接受"没见过的主机"，不会覆盖"见过但变了"的主机。
+3. **新机器要先能免密登录**：`sshd` 在跑、你的公钥在 `~/.ssh/authorized_keys`。
+   Windows 没有 `ssh-copy-id`，用这个代替：
+   ```powershell
+   type $env:USERPROFILE\.ssh\id_ed25519_board.pub | ssh user@<新IP> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+   ```
+
+`nj.cmd` / `nj-put.cmd` / `nj-get.cmd` 都读 `Host nj`，所以改完别名它们自动跟着走，不用再动。
+
 ## Windows 上怎么用
 
 ### 1. 终端

@@ -73,6 +73,7 @@ param(
     [switch]$Harden,
     [switch]$NoConnect,
     [switch]$NoLogin,
+    [switch]$ResetHostKey,
     [switch]$Uninstall,
     [int]$TimeoutSec = 180
 )
@@ -196,6 +197,7 @@ if ($Target) {
     Info "写入本机 ssh 别名 Host $Alias …"
     $njArgs = @{ Addr = $forwarding; User = $remoteUser; Alias = $Alias; NoConnect = $true }
     if ($IdentityFile) { $njArgs['IdentityFile'] = ($IdentityFile -replace '\\', '/') }
+    if ($ResetHostKey) { $njArgs['ResetHostKey'] = $true }
     & $njScript @njArgs
 }
 # ======================================================= B. 只配本机 ====
@@ -203,6 +205,7 @@ elseif ($Addr) {
     if (-not $User) { Fail '需要 -User（目标机用户名）'; exit 2 }
     $njArgs = @{ Addr = $Addr; User = $User; Alias = $Alias; NoConnect = $true }
     if ($IdentityFile) { $njArgs['IdentityFile'] = ($IdentityFile -replace '\\', '/') }
+    if ($ResetHostKey) { $njArgs['ResetHostKey'] = $true }
     & $njScript @njArgs
     $forwarding = $Addr
     $remoteUser = $User
