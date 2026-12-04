@@ -70,6 +70,9 @@ param(
     [string]$Addr,
     [string]$User,
     [string]$Alias = 'nj',
+    [string]$StopOld,
+    [int]$StopOldPort = 22,
+    [string]$StopOldKey,
     [switch]$Harden,
     [switch]$NoConnect,
     [switch]$NoLogin,
@@ -137,6 +140,28 @@ function Show-RemoteLog {
     param($Result)
     if ($Result.StdOut) { ($Result.StdOut -split "`r?`n" | Where-Object { $_ -and $_ -notmatch '^__DSH_' }) | ForEach-Object { Write-Host "  $_" } }
     if ($Result.StdErr) { ($Result.StdErr -split "`r?`n" | Where-Object { $_ -and $_ -notmatch 'warning:|Warning:|GetConsoleMode|Permanently added' }) | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray } }
+}
+
+# ---------------------------------------------------------------- 接管旧客户端 ----
+if ($StopOld) {
+    Info "接管：先在 $StopOld 上停掉客户端（一个 token 同时只能一台机器用）…"
+    if ($Token) {
+        # 只匹配 cmdline 里带这个 authtoken 的 natapp 进程，不动同一台机器上的其它隧道
+        $tpl = @'
+for p in $(pgrep -x natapp); do grep -qa -- -authtoken=__TOKEN__ /proc/$p/cmdline && kill $p; done; sleep 1; for p in $(pgrep -x natapp); do grep -qa -- -authtoken=__TOKEN__ /proc/$p/cmdline && kill -9 $p; done; crontab -l 2>/dev/null | grep -vF run-tunnel.sh | crontab - 2>/dev/null; sleep 1; if for p in $(pgrep -x natapp); do grep -qa -- -authtoken=__TOKEN__ /proc/$p/cmdline && echo X; done | grep -q X; then echo STILL_RUNNING; echo __DSH_FAIL__; else echo CLEAN; echo __DSH_OK__; fi
+'@
+        $stopCmd = $tpl.Trim().Replace('__TOKEN__', $Token)
+        $what = '同 token 的 natapp'
+    }
+    else {
+        $stopCmd = 'pkill -x natapp; sleep 1; pkill -9 -x natapp; crontab -l 2>/dev/null | grep -vF run-tunnel.sh | crontab - 2>/dev/null; sleep 1; if pgrep -x natapp >/dev/null; then echo STILL_RUNNING; echo __DSH_FAIL__; else echo CLEAN; echo __DSH_OK__; fi'
+        $what = '该机器上所有 natapp（没给 -Token，粗粒度清理）'
+    }
+    $r = Invoke-Ssh -HostSpec $StopOld -Command $stopCmd -IdentityFile $StopOldKey -Port $StopOldPort -TimeoutSec 90
+    Show-RemoteLog $r
+    if ($r.Ok) { Ok "已停掉 $what" }
+    else { Warn "没能完全停掉（可能需要 sudo，或那台机器连不上）：$what" }
+    if (-not $Target -and -not $Addr) { exit 0 }
 }
 
 # ---------------------------------------------------------------- 参数校验 ----

@@ -87,6 +87,19 @@ ssh nj      # 验证（脚本里也会自动验证一次）
 
 `nj.cmd` / `nj-put.cmd` / `nj-get.cmd` 都读 `Host nj`，所以改完别名它们自动跟着走，不用再动。
 
+### 装的时候自动注销旧客户端
+
+natapp 的规则是 **一个 authtoken 同时只能给一台机器用**，两台同时跑会互相顶（官方 FAQ：出现 `Reconnecting...`
+就检查是不是别处也开了客户端）。客户端本身没有"踢掉旧会话"的开关，所以脚本用两种方式自动接管：
+
+| 场景 | 做法 |
+|---|---|
+| 同一台机器重装 | **默认自动**：`install.sh` 启动前会按 cmdline 里的 authtoken 精准杀掉本机同 token 的旧客户端；如果它是 systemd 服务拉起的，会尝试 `sudo -n systemctl stop` 并在没权限时提示你手动停 |
+| 换到另一台机器 | 新机器能 ssh 到旧机器时：`bash install.sh --token <token> --stop-old user@旧机IP`；或从 Windows：<br>`.\install.cmd -StopOld user@旧机IP -StopOldKey <私钥> [-StopOldPort 22] -Token <token>`（可单独执行，只停不部署） |
+| 旧机器已经失联 | 只能等它自己掉线或到那台机器上 `bash install.sh --uninstall` / `pkill -x natapp` |
+
+另外**启动前会先做网络自检**（解析 + 访问 `auth.natapp.cn`）：不通就拒绝启动，避免像"新机器 DNS 坏了却把旧机器顶掉、结果两边都连不上"这种事。确需硬来加 `--force`。
+
 ## Windows 上怎么用
 
 ### 1. 终端
@@ -143,8 +156,9 @@ nj-get.cmd /home/user/results                # 整个目录拉到当前目录
 | 6 | **默认不装开机自启**；加 `--autostart` 才写 `crontab @reboot`（不需要 sudo，幂等；不加则顺手清掉旧的那行） |
 | 7 | 打印公网地址 + ssh 命令，存 `~/natapp/client-info.txt`、状态存 `~/natapp/install.env` |
 
-可选参数：`--ssh-port N`、`--autostart`（写开机自启，默认不写）、`--harden`（关密码登录，需 sudo 免密）、
-`--json`、`--status`、`--restart`、`--uninstall`。
+可选参数：`--ssh-port N`、`--wait 秒`（等 online 时长，默认 60）、`--autostart`（写开机自启，默认不写）、
+`--stop-old 用户@旧机IP`（先停掉旧机器上的同 token 客户端）、`--force`（跳过网络自检）、
+`--harden`（关密码登录，需 sudo 免密）、`--json`、`--status`、`--restart`、`--uninstall`。
 
 ## install.ps1（Windows 侧）做了什么
 

@@ -20,6 +20,9 @@
 #    --wait <秒>        等 online 的最长秒数，默认 60（超时后会自动做 DNS/连通性自检）
 #    --autostart        写 crontab @reboot 开机自启（默认不写；之前装过会被清掉）
 #    --no-autostart     显式不写自启（= 默认行为，保留了兼容旧命令）
+#    --stop-old <目标>  安装前先 ssh 到旧机器把占用同一条隧道的客户端停掉
+#                       例如 --stop-old pi@192.168.1.50（需要能免密钥 ssh 过去）
+#    --force            跳过网络自检 / 冲突检查，强行继续（不推荐）
 #    --harden           顺便关掉密码登录（需要 sudo 密码）
 #    --json             只输出一行 JSON 结果（人类日志走 stderr）
 #    --status           只打印当前隧道状态
@@ -46,6 +49,8 @@ MODE=install
 JSON=0
 OUT=1
 WAIT=60
+STOP_OLD=""
+FORCE=0
 
 # ---------------------------------------------------------------- 输出 ----
 [ -t 1 ] && TTY=1 || TTY=0
@@ -77,6 +82,9 @@ while [ $# -gt 0 ]; do
     --autostart)    AUTOSTART=1; shift ;;
     --no-autostart) AUTOSTART=0; shift ;;
     --harden)       HARDEN=1; shift ;;
+    --stop-old)     STOP_OLD="${2:-}"; shift 2 ;;
+    --stop-old=*)   STOP_OLD="${1#*=}"; shift ;;
+    --force)        FORCE=1; shift ;;
     --json)         JSON=1; shift ;;
     --status)       MODE=status; shift ;;
     --restart)      MODE=restart; shift ;;
@@ -111,7 +119,7 @@ plain_fwd() { printf '%s' "${1#tcp://}"; }
 
 explain_error() { # explain_error <reason>
   case "$1" in
-    already_registered) info "同一个 token 已有别的客户端在跑：pgrep -a -x natapp 看，杀掉重复的再试" ;;
+    already_registered) info "同一个 token 正在另一台机器上跑：加 --stop-old 用户@旧机IP 让我先把它停掉，或去那台机器杀掉 natapp" ;;
     tcp_port_in_use|udp_port_in_use) info "远程端口还被占用（通常是上一个客户端没释放完），等几秒重试；一直这样就换一个远程端口" ;;
     token_invalid|auth_rejected) info "token 不对：确认复制的是「协议 = TCP」那条隧道的 authtoken" ;;
     traffic_exhausted|trial_ended|tunnel_expired|arrears|account_locked) info "套餐/流量/账号问题：去 natapp.cn 控制台看这条隧道" ;;
@@ -147,6 +155,91 @@ diag_connectivity() {
     printf '%s\n' "$line" | sed 's/^/    /' >&"$OUT"
   fi
   info "  提示：同一个 authtoken 只能给一台机器用；要给多台机器，请在 natapp 控制台各自建隧道"
+}
+
+# 启动前先自检：网络/DNS 不通时起客户端只会把"正在工作的那台"顶掉又连不上
+preflight_network() {
+  command -v curl >/dev/null 2>&1 || { warn "没有 curl，跳过网络自检"; return 0; }
+  local dns=0 http=0
+  getent hosts auth.natapp.cn >/dev/null 2>&1 && dns=1
+  curl -s -m 8 -o /dev/null http://auth.natapp.cn 2>/dev/null && http=1
+  if [ "$dns" = 1 ] && [ "$http" = 1 ]; then
+    ok "网络自检通过（auth.natapp.cn 可解析、可访问）"
+    return 0
+  fi
+  fail "网络自检不通过：DNS 解析 $( [ "$dns" = 1 ] && echo ok || echo 失败 )，认证服务器 $( [ "$http" = 1 ] && echo 可达 || echo 不可达 )"
+  info "这种状态下起客户端 = 连不上，还可能把另一台机器上正在用的同 token 客户端顶掉"
+  diag_connectivity
+  if [ "$FORCE" = 1 ]; then warn "按 --force 继续（不推荐）"; return 0; fi
+  info "先修好 DNS/网络再跑；确实要硬来就加 --force"
+  json_err "preflight network check failed"
+  exit 1
+}
+
+# 停掉本机上"同一个 token"的旧客户端（只按 cmdline 里的 authtoken 精准匹配，不动别的隧道）
+stop_local_clients() {
+  local pid unit SUDOX
+  for pid in $(pgrep -x natapp 2>/dev/null); do
+    if grep -qa -- "-authtoken=$TOKEN" "/proc/$pid/cmdline" 2>/dev/null; then
+      info "停掉本机已有的同 token 客户端（pid $pid）"
+      kill "$pid" 2>/dev/null; sleep 1; kill -9 "$pid" 2>/dev/null
+    fi
+  done
+  command -v systemctl >/dev/null 2>&1 || return 0
+  unit="$(systemctl list-unit-files 2>/dev/null | grep -ioE '^natapp[^ ]*\.service' | head -n1)"
+  [ -n "${unit:-}" ] || return 0
+  if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
+    SUDOX=""; [ "$(id -u)" != 0 ] && SUDOX="sudo"
+    if $SUDOX systemctl stop "$unit" 2>/dev/null; then
+      ok "已停止本机的 $unit（它会把客户端反复拉起来）"
+    fi
+  else
+    warn "本机有 systemd 服务 $unit 在管 natapp，它会反复拉起客户端；请执行: sudo systemctl stop $unit"
+  fi
+}
+
+# 到"旧机器"上把占用同一条隧道的客户端停掉（一个 token 同时只能一台机器用）
+stop_remote_old() {
+  info "接管旧客户端：ssh 到 $STOP_OLD 停掉占用同 token 的 natapp…"
+  local script out
+  script="$(cat <<'EOS'
+left() {
+  for p in $(pgrep -x natapp 2>/dev/null); do
+    grep -qa -- "-authtoken=__TOKEN__" "/proc/$p/cmdline" 2>/dev/null && return 0
+  done
+  return 1
+}
+kill_matched() {
+  for p in $(pgrep -x natapp 2>/dev/null); do
+    grep -qa -- "-authtoken=__TOKEN__" "/proc/$p/cmdline" 2>/dev/null && kill "$p" 2>/dev/null
+  done
+}
+kill9_matched() {
+  for p in $(pgrep -x natapp 2>/dev/null); do
+    grep -qa -- "-authtoken=__TOKEN__" "/proc/$p/cmdline" 2>/dev/null && kill -9 "$p" 2>/dev/null
+  done
+}
+kill_matched
+sleep 1
+kill9_matched
+if command -v crontab >/dev/null 2>&1; then
+  crontab -l 2>/dev/null | grep -vF 'run-tunnel.sh' | crontab - 2>/dev/null || true
+fi
+if command -v systemctl >/dev/null 2>&1; then
+  unit=$(systemctl list-unit-files 2>/dev/null | grep -ioE '^natapp[^ ]*\.service' | head -n1)
+  [ -n "${unit:-}" ] && (systemctl --user stop "$unit" 2>/dev/null || true)
+fi
+sleep 1
+if left; then echo STILL_RUNNING; else echo CLEAN; fi
+EOS
+)"
+  script="${script//__TOKEN__/$TOKEN}"
+  out="$(printf '%s\n' "$script" | ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new "$STOP_OLD" 'bash -s' 2>&1)"
+  case "$out" in
+    *CLEAN*) ok "旧机器上的客户端已停掉" ;;
+    *STILL_RUNNING*) warn "旧机器上还有同 token 的 natapp 在跑（可能是 sudo 系统服务）：$out" ;;
+    *) warn "连不上 $STOP_OLD 或它上面没有 natapp：$(printf '%s' "$out" | tail -n 2)" ;;
+  esac
 }
 
 show_status() {
@@ -287,6 +380,11 @@ esac
 EOF
 chmod +x "$STATUS_SH"
 ok "已生成 $LAUNCHER / $STATUS_SH"
+
+# ---- 4.5 自检 + 接管旧客户端 ----
+preflight_network
+[ -n "$STOP_OLD" ] && stop_remote_old
+stop_local_clients
 
 # ---- 5. 启动 + 等 online（可重试）----
 ONLINE=""
