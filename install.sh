@@ -17,6 +17,7 @@
 #  选项
 #    --token <16位>     TCP 隧道的 authtoken（必填，也可用环境变量 NATAPP_TOKEN）
 #    --ssh-port <n>     sshd 端口，默认 22
+#    --wait <秒>        等 online 的最长秒数，默认 60（超时后会自动做 DNS/连通性自检）
 #    --autostart        写 crontab @reboot 开机自启（默认不写；之前装过会被清掉）
 #    --no-autostart     显式不写自启（= 默认行为，保留了兼容旧命令）
 #    --harden           顺便关掉密码登录（需要 sudo 密码）
@@ -44,6 +45,7 @@ HARDEN=0
 MODE=install
 JSON=0
 OUT=1
+WAIT=60
 
 # ---------------------------------------------------------------- 输出 ----
 [ -t 1 ] && TTY=1 || TTY=0
@@ -70,6 +72,8 @@ while [ $# -gt 0 ]; do
     --token=*)      TOKEN="${1#*=}"; shift ;;
     --ssh-port)     SSH_PORT="${2:-}"; shift 2 ;;
     --ssh-port=*)   SSH_PORT="${1#*=}"; shift ;;
+    --wait)         WAIT="${2:-}"; shift 2 ;;
+    --wait=*)       WAIT="${1#*=}"; shift ;;
     --autostart)    AUTOSTART=1; shift ;;
     --no-autostart) AUTOSTART=0; shift ;;
     --harden)       HARDEN=1; shift ;;
@@ -114,6 +118,35 @@ explain_error() { # explain_error <reason>
     auth_unreachable|disconnected|connection_stale|server_error) info "网络问题：检查本机能否访问 https://auth.natapp.cn" ;;
     *) info "详细日志: tail -n 50 $LOG" ;;
   esac
+}
+
+# 等 online 超时时用来自查，基本对齐 natapp 自己的 network-diag
+diag_connectivity() {
+  local dns line
+  info "自检：DNS / 认证服务器"
+  dns="$(awk '/^nameserver/{print $2}' /etc/resolv.conf 2>/dev/null | tr '\n' ' ')"
+  [ -n "${dns:-}" ] && info "  当前 DNS: $dns"
+  if getent hosts auth.natapp.cn >/dev/null 2>&1; then
+    ok "  解析 auth.natapp.cn 正常"
+  else
+    warn "  解析 auth.natapp.cn 失败 → 换 DNS：114.114.114.114 或 223.5.5.5"
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    if curl -s -m 8 -o /dev/null http://auth.natapp.cn 2>/dev/null; then
+      ok "  auth.natapp.cn 可达"
+    else
+      warn "  auth.natapp.cn 8 秒内不可达 → 本机可能上不了外网 / DNS 被干扰 / 需要代理"
+    fi
+  fi
+  case "${dns:-}" in
+    *8.8.8.8*|*8.8.4.4*) warn "  检测到 Google DNS（国内经常超时），建议换成 114.114.114.114 或 223.5.5.5" ;;
+  esac
+  line="$(tail -n 30 "$LOG" 2>/dev/null | grep -a -E 'status=reconnecting|EROR|ERRO' | tail -n 3)"
+  if [ -n "$line" ]; then
+    info "  日志里最近 3 条异常："
+    printf '%s\n' "$line" | sed 's/^/    /' >&"$OUT"
+  fi
+  info "  提示：同一个 authtoken 只能给一台机器用；要给多台机器，请在 natapp 控制台各自建隧道"
 }
 
 show_status() {
@@ -265,7 +298,7 @@ while :; do
   "$LAUNCHER" >&"$OUT"
   rc=1; reason=""; errline=""
   i=0
-  while [ "$i" -lt 40 ]; do
+  while [ "$i" -lt "$WAIT" ]; do
     ONLINE="$(read_online "$start_line")" || ONLINE=""
     [ -n "$ONLINE" ] && { rc=0; break; }
     errline="$(read_error "$start_line")" || errline=""
@@ -276,6 +309,9 @@ while :; do
         *) rc=3 ;;
       esac
       break
+    fi
+    if [ "$i" -gt 0 ] && [ $((i % 10)) -eq 0 ]; then
+      info "  ${i}/${WAIT} 秒…（$(tail -n 1 "$LOG" 2>/dev/null | grep -a -o 'status=[a-z]*' | tail -n 1)）"
     fi
     sleep 1; i=$((i + 1))
   done
@@ -294,7 +330,8 @@ while :; do
     json_err "tunnel error: ${reason:-unknown}"
     exit 1
   fi
-  fail "40 秒内没等到 online，看日志: tail -n 50 $LOG"
+  fail "${WAIT} 秒内没等到 online（日志: tail -n 50 $LOG）"
+  diag_connectivity
   json_err "timeout waiting for online"
   exit 1
 done
